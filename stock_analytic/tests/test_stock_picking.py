@@ -13,8 +13,13 @@ from odoo.tests.common import TransactionCase
 class TestStockPicking(TransactionCase):
     def setUp(self):
         super(TestStockPicking, self).setUp()
-
-        self.product = self.env.ref("product.product_product_4")
+        self.product = self.env["product.product"].create(
+            {
+                "name": "Test Product",
+                "type": "product",
+                "standard_price": 1.0,
+            }
+        )
         self.product_2 = self.env.ref("product.product_product_5")
         self.product_categ = self.env.ref("product.product_category_5")
         self.valuation_account = self.env["account.account"].create(
@@ -53,7 +58,7 @@ class TestStockPicking(TransactionCase):
         self.analytic_tag_2 = self.env["account.analytic.tag"].create(
             {"name": "analytic tag test 2"}
         )
-        self.analytic_account = self.env.ref("analytic.analytic_agrolait")
+        self.analytic_distribution = self.env.ref("analytic.analytic_agrolait")
         self.warehouse = self.env.ref("stock.warehouse0")
         self.location = self.warehouse.lot_stock_id
         self.dest_location = self.env.ref("stock.stock_location_customers")
@@ -76,8 +81,7 @@ class TestStockPicking(TransactionCase):
         location_id,
         location_dest_id,
         picking_type_id,
-        analytic_account_id=False,
-        analytic_tag_ids=False,
+        analytic_distribution=False,
     ):
         picking_data = {
             "picking_type_id": picking_type_id.id,
@@ -99,10 +103,9 @@ class TestStockPicking(TransactionCase):
             "procure_method": "make_to_stock",
             "product_uom": self.product.uom_id.id,
             "product_uom_qty": 1.0,
-            "analytic_account_id": (
-                analytic_account_id.id if analytic_account_id else False
+            "analytic_distribution": (
+                analytic_distribution if analytic_distribution else False
             ),
-            "analytic_tag_ids": [(6, 0, analytic_tag_ids if analytic_tag_ids else [])],
         }
 
         self.env["stock.move"].create(move_data)
@@ -110,23 +113,12 @@ class TestStockPicking(TransactionCase):
         return picking
 
     def __update_qty_on_hand_product(self, product, new_qty):
-        qty_wizard = self.env["stock.change.product.qty"].create(
-            {
-                "product_id": product.id,
-                "product_tmpl_id": product.product_tmpl_id.id,
-                "new_quantity": new_qty,
-            }
+        self.env["stock.quant"]._update_available_quantity(
+            product, self.location, new_qty
         )
-        qty_wizard.change_product_qty()
 
     def _confirm_picking_no_error(self, picking):
         picking.action_confirm()
-        self.assertEqual(picking.state, "confirmed")
-
-    def _force_assign_out_no_error(self, picking):
-        self.assertEqual(picking.move_lines.reserved_availability, 0)
-        picking.action_assign()
-        self.assertEqual(picking.move_lines.reserved_availability, 1)
         self.assertEqual(picking.state, "assigned")
 
     def _picking_done_no_error(self, picking):
@@ -139,7 +131,7 @@ class TestStockPicking(TransactionCase):
             ["ref", "=", "{} - {}".format(picking.name, picking.product_id.name)]
         ]
         acc_moves = self.env["account.move"].search(criteria1)
-        self.assertGreater(len(acc_moves), 0)
+        self.assertTrue(len(acc_moves) > 0)
 
     def _check_analytic_account_no_error(self, picking):
         move = picking.move_lines[0]
@@ -151,16 +143,13 @@ class TestStockPicking(TransactionCase):
                 != move.product_id.categ_id.property_stock_valuation_account_id
             ):
                 self.assertEqual(
-                    acc_line.analytic_account_id.id, move.analytic_account_id.id
-                )
-                self.assertEqual(
-                    acc_line.analytic_tag_ids.ids, move.analytic_tag_ids.ids
+                    acc_line.analytic_distribution, move.analytic_distribution
                 )
 
     def _check_no_analytic_account(self, picking):
         criteria2 = [
             ("move_id.ref", "=", picking.name),
-            ("analytic_account_id", "!=", False),
+            ("analytic_distribution", "!=", False),
         ]
         criteria3 = [
             ("move_id.ref", "=", picking.name),
@@ -177,11 +166,9 @@ class TestStockPicking(TransactionCase):
             self.dest_location,
             self.outgoing_picking_type,
             self.analytic_account,
-            [self.analytic_tag_1.id | self.analytic_tag_2.id],
         )
         self.__update_qty_on_hand_product(self.product, 1)
         self._confirm_picking_no_error(picking)
-        self._force_assign_out_no_error(picking)
         self._picking_done_no_error(picking)
         self._check_account_move_no_error(picking)
         self._check_analytic_account_no_error(picking)
@@ -194,7 +181,6 @@ class TestStockPicking(TransactionCase):
         )
         self.__update_qty_on_hand_product(self.product, 1)
         self._confirm_picking_no_error(picking)
-        self._force_assign_out_no_error(picking)
         self._picking_done_no_error(picking)
         self._check_account_move_no_error(picking)
         self._check_no_analytic_account(picking)
@@ -205,8 +191,8 @@ class TestStockPicking(TransactionCase):
             self.dest_location,
             self.incoming_picking_type,
             self.analytic_account,
-            [self.analytic_tag_1.id | self.analytic_tag_2.id],
         )
+        self.__update_qty_on_hand_product(self.product, 1)
         self._confirm_picking_no_error(picking)
         self._picking_done_no_error(picking)
         self._check_account_move_no_error(picking)
@@ -218,7 +204,6 @@ class TestStockPicking(TransactionCase):
             self.dest_location,
             self.outgoing_picking_type,
             self.analytic_account,
-            [self.analytic_tag_1.id | self.analytic_tag_2.id],
         )
         move_before = picking.move_lines
 
@@ -230,7 +215,7 @@ class TestStockPicking(TransactionCase):
                 "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "product_uom_id": self.product_2.uom_id.id,
                 "product_uom_qty": 1.0,
-                "analytic_account_id": self.analytic_account.id,
+                "analytic_distribution": self.analytic_distribution,
                 "company_id": self.env.company.id,
                 "picking_id": picking.id,
             }
@@ -238,4 +223,21 @@ class TestStockPicking(TransactionCase):
 
         move_after = picking.move_lines - move_before
 
-        self.assertEqual(self.analytic_account, move_after.analytic_account_id)
+        self.assertEqual(self.analytic_distribution, move_after.analytic_distribution)
+
+    def test__prepare_procurement_values(self):
+        picking = self._create_picking(
+            self.location,
+            self.dest_location,
+            self.outgoing_picking_type,
+            self.analytic_distribution,
+        )
+        values = picking.move_lines._prepare_procurement_values()
+        self.assertEqual(self.analytic_distribution, values["analytic_distribution"])
+        picking = self._create_picking(
+            self.location,
+            self.dest_location,
+            self.outgoing_picking_type,
+        )
+        values = picking.move_lines._prepare_procurement_values()
+        self.assertEqual(values.get("analytic_distribution"), {})

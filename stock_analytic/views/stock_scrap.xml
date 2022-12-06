@@ -6,13 +6,10 @@
         <field name="arch" type="xml">
             <xpath expr="//group/group[1]" position="inside">
                 <field
-                    name="analytic_account_id"
+                    name="analytic_distribution"
+                    widget="analytic_distribution"
                     groups="analytic.group_analytic_accounting"
-                />
-                <field
-                    name="analytic_tag_ids"
-                    widget="many2many_tags"
-                    groups="analytic.group_analytic_tags"
+                    options="{'product_field': 'product_id', 'business_domain': 'stock_scrap'}"
                 />
             </xpath>
         </field>
